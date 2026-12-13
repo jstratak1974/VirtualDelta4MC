@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=77.0.3", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "virtualdelta4mc"
+version = "0.1.2"
+description = "Research framework for CT-phantom VMAT secondary dose calculation with OpenGATE/Geant4"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{name = "VirtualDelta4MC contributors"}]
+dependencies = [
+  "numpy>=1.26",
+  "scipy>=1.11",
+  "pydicom>=3.0",
+  "SimpleITK>=2.3",
+  "PyYAML>=6.0",
+  "PySide6>=6.6",
+]
+
+[project.optional-dependencies]
+montecarlo = ["opengate==10.0.2", "opengate-core==10.0.2", "itk==5.4.0"]
+test = ["pytest>=8.0"]
+
+[project.scripts]
+virtualdelta4mc = "virtualdelta4mc.cli:main"
+virtualdelta4mc-gui = "virtualdelta4mc.gui:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+

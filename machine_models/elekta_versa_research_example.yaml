@@ -1,0 +1,35 @@
+# RESEARCH EXAMPLE ONLY. Replace/commission every beam parameter before use.
+name: "Elekta Versa HD 6 MV research example"
+backend: opengate10
+tested_opengate_version: "10.0.2"
+head_model: elekta_versa_hd
+nominal_photon_energy_mv: 6.0
+mlc_leaf_pairs: 80
+accepted_treatment_machine_names: []
+
+source:
+  type: electron
+  energy_mev: 6.4
+  sigma_x_mm: 0.47
+  sigma_y_mm: 0.47
+
+physics_list: G4EmStandardPhysics_option3
+world_size_m: 6.0
+world_cut_mm: 10.0
+phantom_cut_mm: 1.0
+bremsstrahlung_splitting_factor: 10
+check_overlaps: false
+
+# Suitable only as a starting point for a homogeneous, water-equivalent phantom.
+# Intervals are [lower HU, upper HU, Geant4 material].
+ct_default_material: G4_AIR
+ct_materials:
+  - [-2000, -700, G4_AIR]
+  - [-700, 300, G4_WATER]
+  - [300, 6000, G4_WATER]
+
+absolute_calibration:
+  # Must be established from measurements for this exact source/head model.
+  # Leave null to force relative QA mode.
+  source_particles_per_mu: null
+

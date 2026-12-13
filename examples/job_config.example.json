@@ -1,0 +1,20 @@
+{
+  "ct_directory": "/data/phantom_ct",
+  "rtplan_path": "/data/RP_tps_phantom.dcm",
+  "output_directory": "/data/results/case001",
+  "machine_model_path": "machine_models/elekta_versa_research_example.yaml",
+  "reference_rtdose_path": "/data/RD_tps_on_phantom.dcm",
+  "histories": 100000000,
+  "threads": 8,
+  "random_seed": 12345678,
+  "beam_numbers": null,
+  "gamma_dose_percent": 3.0,
+  "gamma_distance_mm": 2.0,
+  "gamma_threshold_percent": 10.0,
+  "gamma_local": false,
+  "max_gamma": 2.0,
+  "interpolation_fraction": 5,
+  "absolute_scale_override": null,
+  "phantom_isocenter_lps_mm": null,
+  "phantom_rtstruct_path": null
+}

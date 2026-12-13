@@ -1,0 +1,5 @@
+-r requirements.txt
+opengate==10.0.2
+opengate-core==10.0.2
+itk==5.4.0
+
