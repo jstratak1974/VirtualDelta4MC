@@ -1,4 +1,6 @@
-# Method: VMAT secondary dose calculation in a virtual phantom
+# Method for VMAT secondary dose calculation in a virtual phantom
+
+The sections below describe the phantom workflow. The [patient CT method and operating guide](PATIENT_CT.md) documents the v0.1.4 workflow for primary planning CT, including RED conversion, fraction scaling, the dose-to-medium convention and the additional commissioning steps.
 
 ## 1. Intended purpose and conceptual boundary
 
@@ -223,7 +225,7 @@ Sensitivity tests should vary influential inputs within realistic tolerances and
 
 - only the OpenGATE Elekta Versa HD/Agility research plug-in is wired into the runner;
 - no detector-response model for Delta4 diodes;
-- no deformable mapping and no patient-dose reconstruction;
+- a fixed planning anatomy for patient course recalculation;
 - one isocentre per job;
 - version 0.1 rejects non-zero couch angles because the wired OpenGATE Versa dynamic-head contribution does not model couch rotation; there is no non-coplanar collision model;
 - no wedge, electron, proton, FFF-specific or accessory validation logic;

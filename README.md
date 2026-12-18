@@ -1,6 +1,8 @@
-# VirtualDelta4MC 0.1.3
+# VirtualDelta4MC 0.1.4
 
-VirtualDelta4MC is a research framework for an independent VMAT dose calculation on a virtual homogeneous phantom. It reads a DICOM CT series and RT Plan, reproduces the dynamic delivery with OpenGATE 10/Geant4, writes a new DICOM RT Dose, and compares it with a TPS RT Dose using interpolated 3-D gamma analysis.
+VirtualDelta4MC is a research framework for independent VMAT dose calculation on the original patient CT or on a phantom CT. It reads DICOM planning objects, reconstructs the dynamic delivery with OpenGATE 10/Geant4, writes a new DICOM RT Dose, and compares it with a TPS RT Dose using interpolated 3-D gamma analysis.
+
+Open [VirtualDelta4MC_v0.1.4_Help.html](VirtualDelta4MC_v0.1.4_Help.html) for the offline help or [PATIENT_CT.md](PATIENT_CT.md) for the patient calibration procedure, equations and commissioning checks.
 
 The software is deliberately conservative: the included Elekta Versa HD/Agility model is a **research example**, not a commissioned clinical beam model. Without an absolute calibration, the program operates in clearly labelled relative-QA mode.
 
@@ -9,6 +11,8 @@ The software is deliberately conservative: the included Elekta Versa HD/Agility 
 - validates RTPLAN photon beams, MU, control points, MLC leaf count and isocentre consistency;
 - supports a TPS verification plan already in the phantom Frame of Reference, or derives an unapproved phantom verification plan from the patient plan plus an explicitly supplied phantom isocentre;
 - converts the phantom CT to an identity-direction LPS voxel grid and preserves the mapping back to DICOM patient coordinates;
+- matches a patient RTPLAN and RTSTRUCT to their CT series and applies a scanner-specific HU-to-RED or HU-to-mass-density curve on the native LPS grid;
+- calculates patient dose to medium for the planned fraction count and links the output RTDOSE to the original RTPLAN;
 - runs one OpenGATE/Geant4 dynamic simulation per beam, with histories allocated in proportion to beam MU;
 - scores dose and statistical uncertainty on the CT grid;
 - accumulates beams in absolute mode after commissioning, or in labelled relative mode;
@@ -23,7 +27,7 @@ It does **not** transform a patient RTDOSE into a phantom dose. Dose must be rec
 - OpenGATE 10 / Geant4
 - Elekta Versa HD research head with Agility 160-leaf MLC and backup jaws
 - electron source at the target (phase-space and other linac plug-ins are planned)
-- homogeneous/water-equivalent virtual phantom material mapping in the supplied example
+- homogeneous phantom material mapping, including the Delta4 RED 1.14 surrogate, and heterogeneous patient CT material mapping
 
 ## Linux build and run
 
@@ -44,7 +48,17 @@ The launch script uses the built environment directly. An active Python 3.14 env
 
 If dependency or dataset downloads are interrupted, rerun the same build command. For a Qt XCB or OpenGL shared-library error on Debian or Ubuntu, rerun it with `--system-deps`. On a headless machine use the CLI.
 
-## Required inputs
+## Patient planning CT
+
+1. Select **Patient planning CT** in the GUI or set `"mode": "patient"` in the job JSON.
+2. Select the original patient RTPLAN, its RTSTRUCT and referenced planning CT series, and a patient CT calibration YAML. For gamma analysis, also select its TPS total-plan RTDOSE in Gy. This backend compares dose to medium on a coplanar HFS plan with one fraction group and a common isocentre.
+3. Use your scanner-specific HU-to-RED or HU-to-mass-density curve. The package includes a [synthetic CT calibration template](ct_calibrations/ct2ed_synthetic_example.yml) with inline points and instructions for CSV imports.
+4. If the TPS RTDOSE omits the dose deposition medium, confirm **TPS dose to medium** after checking the TPS. The CLI field is `"reference_dose_medium": "medium"`.
+5. Start with **Validate + prepare** and check the CT geometry and material audit. Use **Run complete calculation** after the geometry pilot. A [patient job example](examples/patient_ct_job.example.json) is provided for the CLI.
+
+The prepared CT and MC dose retain the native CT LPS grid. The comparison and deviation maps use the native TPS grid. The dose to medium exported for a patient references the original plan and represents the full planned course on the fixed planning anatomy. The patient release supports relative fitting or absolute scaling using a commissioned `source_particles_per_mu`. See the [patient CT guide](PATIENT_CT.md) for calibration input units, compatibility and physical verification.
+
+## Required inputs for phantom mode
 
 1. A DICOM CT series of the physical or synthetic phantom.
 2. A photon VMAT DICOM RTPLAN.
@@ -54,7 +68,7 @@ If dependency or dataset downloads are interrupted, rerun the same build command
 
 Load one intended CT series in a head-first supine (HFS) orientation. The comparison RTDOSE must declare `DoseUnits=GY` and `DoseSummationType=PLAN`, link to the selected one-delivery TPS verification RTPLAN, and share the phantom Study and Frame of Reference. Compare all delivery beams covered by that dose.
 
-## Quick workflow
+## Quick phantom workflow
 
 1. Select the YAML for your phantom. The package includes a Versa HD 6 MV example and [the RED 1.14 Delta4 model](machine_models/elekta_versa_delta4_red114_dosimetry.yml) with comments for relative and absolute dosimetry.
 2. Start the GUI and select CT, RTPLAN, optional TPS RTDOSE, machine model and output directory.
@@ -118,12 +132,13 @@ Example configuration:
 
 - `prepared/part10/` — Part 10 copies of the input RTPLAN and RTDOSE when header preparation is needed.
 - `prepared/VirtualDelta4MC_Verification_RTPlan.dcm` — derived, unapproved phantom plan;
-- `VirtualDelta4MC_RTDose.dcm` — accumulated MC dose on the phantom CT grid when a linked phantom plan is available;
+- `VirtualDelta4MC_RTDose.dcm` — accumulated MC dose on the prepared CT grid with a reference to the original patient plan or the appropriate phantom plan;
 - `mc_dose_lps.mhd/.raw` — floating-point dose grid;
 - `comparison_metrics.npz` — aligned dose arrays, gamma and deviation maps on the native TPS grid, plus eligibility, evaluation and search-limit masks;
 - `summary.json` — machine-readable results;
 - `report.html` — calculation and comparison report;
 - `beams/beam_NNN/` — per-beam plans, dose, uncertainty and simulation statistics, plus requested and realized primary counts in each manifest.
+- Patient mode — `prepared/patient_ct_lps.mhd`, the associated material index image, and `prepared/ct_calibration.json` with calibration and bin provenance. The per-beam manifests record the Geant4 material densities and RED.
 
 ### Dose units and calibration
 
@@ -139,7 +154,7 @@ In TPS-fitting mode, one relative unit corresponds to one Gy on the TPS referenc
 
 ## Release verification
 
-The Linux release uses CPython 3.12 and OpenGATE 10.0.2. The regression suite checks Part 10 preparation, dose-to-plan identity, phantom matching, and RTDOSE export. A synthetic VMAT run checks the path from headerless RTPLAN and RTDOSE inputs through transport, dose export and gamma comparison.
+The Linux release uses CPython 3.12 and OpenGATE 10.0.2. The regression suite covers Part 10 handling, patient CT identity, HU rescaling and material assignment, dose medium, planned fraction scaling, and RTDOSE export. The [patient CT guide](PATIENT_CT.md#6-run-the-synthetic-software-check) includes an end-to-end heterogeneous CT transport example.
 
 ## Safety status
 
