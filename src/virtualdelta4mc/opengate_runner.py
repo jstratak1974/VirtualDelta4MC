@@ -15,33 +15,74 @@ DELTA4_WATER_MATERIAL = "Delta4_Water_RED114"
 DELTA4_WATER_RED = 1.14
 
 
+def _material_at_density(sim, name, base, density):
+    import opengate_core as g4
+
+    material = g4.G4Material(
+        name, density, 1, base.GetState(), base.GetTemperature(), base.GetPressure(),
+    )
+    material.AddMaterial(base, 1.0)
+    material.GetIonisation().SetMeanExcitationEnergy(
+        base.GetIonisation().GetMeanExcitationEnergy()
+    )
+    sim.volume_manager.material_database.g4_materials[name] = material
+    return material
+
+
 def _register_delta4_water(sim, g_cm3: float) -> None:
     import opengate_core as g4
 
     water = g4.G4NistManager.Instance().FindOrBuildMaterial("G4_WATER")
-    scaled_water = g4.G4Material(
-        DELTA4_WATER_MATERIAL,
-        DELTA4_WATER_RED * water.GetDensity(),
-        1,
-        water.GetState(),
-        water.GetTemperature(),
-        water.GetPressure(),
-    )
-    scaled_water.AddMaterial(water, 1.0)
-    scaled_water.GetIonisation().SetMeanExcitationEnergy(
-        water.GetIonisation().GetMeanExcitationEnergy()
-    )
+    scaled_water = _material_at_density(sim, DELTA4_WATER_MATERIAL, water, DELTA4_WATER_RED * water.GetDensity())
     red = scaled_water.GetTotNbOfElectPerVolume() / water.GetTotNbOfElectPerVolume()
     if not np.isclose(red, DELTA4_WATER_RED, rtol=0.0, atol=1e-12):
         raise RuntimeError(f"Delta4 water material has unexpected relative electron density {red:.12g}")
 
-    # Register the constructed Geant4 material for the ImageVolume lookup.
-    sim.volume_manager.material_database.g4_materials[DELTA4_WATER_MATERIAL] = scaled_water
     print(
         f"Phantom material {DELTA4_WATER_MATERIAL}, "
         f"density {scaled_water.GetDensity() / g_cm3:.6f} g/cm3, RED {red:.6f}",
         flush=True,
     )
+
+
+def _register_patient_materials(sim, calibration: dict, g_cm3: float) -> tuple[list, list]:
+    import opengate_core as g4
+
+    nist = g4.G4NistManager.Instance()
+    water = nist.FindOrBuildMaterial("G4_WATER")
+    water_electrons = water.GetTotNbOfElectPerVolume()
+    is_red = calibration["curve_quantity"] == "red"
+    intervals, audit = [], []
+    for row in calibration["used_material_bins"]:
+        base = nist.FindOrBuildMaterial(row["base_material"])
+        if base is None:
+            raise ValueError(f"Unknown Geant4 NIST tissue material {row['base_material']!r} in the CT calibration")
+        requested = row["curve_value"]
+        if requested == 0:
+            material = base  # A zero-valued air bin uses standard Geant4 air.
+            name = row["base_material"]
+        else:
+            if is_red:
+                # The electron density per mass is a property of the base composition.
+                base_electrons_per_mass = base.GetTotNbOfElectPerVolume() / base.GetDensity()
+                density = requested * water_electrons / base_electrons_per_mass
+            else:
+                density = requested * g_cm3
+            name = row["name"]
+            material = _material_at_density(sim, name, base, density)
+        red = material.GetTotNbOfElectPerVolume() / water_electrons
+        mass_density = material.GetDensity() / g_cm3
+        actual = red if is_red else mass_density
+        if requested > 0 and not np.isclose(actual, requested, rtol=1e-10, atol=1e-12):
+            raise RuntimeError(f"Geant4 material {name} has unexpected CT calibration value {actual:.12g}")
+        label = row["label"]
+        intervals.append([label - 0.5, label + 0.5, name])
+        audit.append({
+            "label": label, "material": name, "base_material": row["base_material"],
+            "density_g_cm3": mass_density, "red_relative_to_water": red,
+            "voxel_count": row["voxel_count"],
+        })
+    return intervals, audit
 
 
 def run_beam(runtime_path: str | Path, beam_index: int) -> Path:
@@ -94,31 +135,46 @@ def run_beam(runtime_path: str | Path, beam_index: int) -> Path:
     source.n = 0
     source.activity = float(job["histories"]) / duration / sim.number_of_threads
 
-    patient = sim.add_volume("Image", "phantom")
-    patient.image = runtime["ct_mhd_path"]
-    patient.mother = "world"
-    patient.material = str(model.get("ct_default_material", "G4_AIR"))
-    voxel_materials = [list(interval) for interval in model["ct_materials"]]
-    if patient.material == DELTA4_WATER_MATERIAL or any(
-        interval[2] == DELTA4_WATER_MATERIAL for interval in voxel_materials
-    ):
-        _register_delta4_water(sim, gate.g4_units.g_cm3)
-    patient.voxel_materials = voxel_materials
-    patient.rotation = LPS_TO_IEC
-    patient.translation = (LPS_TO_IEC @ np.asarray(runtime["gate_image_center_translation_mm"])) * mm
+    patient_mode = runtime["config"].get("mode") == "patient"
+    volume = sim.add_volume("Image", "patient" if patient_mode else "phantom")
+    volume.mother = "world"
+    material_audit = None
+    if patient_mode:
+        calibration = runtime["patient_ct_materials"]
+        volume.image = runtime["patient_material_mhd_path"]
+        volume.material = "G4_AIR"
+        material_intervals, material_audit = _register_patient_materials(sim, calibration, gate.g4_units.g_cm3)
+        volume.voxel_materials = material_intervals
+        print(
+            f"Patient CT calibration {calibration['calibration_id']} ({calibration['curve_quantity']}), "
+            f"{len(material_intervals)} occupied material bins, {runtime['fractions_in_export']} planned fractions",
+            flush=True,
+        )
+    else:
+        volume.image = runtime["ct_mhd_path"]
+        volume.material = str(model.get("ct_default_material", "G4_AIR"))
+        voxel_materials = [list(interval) for interval in model["ct_materials"]]
+        if volume.material == DELTA4_WATER_MATERIAL or any(
+            interval[2] == DELTA4_WATER_MATERIAL for interval in voxel_materials
+        ):
+            _register_delta4_water(sim, gate.g4_units.g_cm3)
+        volume.voxel_materials = voxel_materials
+    volume.rotation = LPS_TO_IEC @ np.asarray(grid["direction"]).reshape(3, 3)
+    volume.translation = (LPS_TO_IEC @ np.asarray(runtime["gate_image_center_translation_mm"])) * mm
 
     sim.physics_manager.physics_list_name = str(model.get("physics_list", "G4EmStandardPhysics_option3"))
     sim.physics_manager.set_production_cut("world", "all", float(model.get("world_cut_mm", 10.0)) * mm)
-    sim.physics_manager.set_production_cut("phantom", "all", float(model.get("phantom_cut_mm", 1.0)) * mm)
+    sim.physics_manager.set_production_cut(volume.name, "all", float(model.get("phantom_cut_mm", 1.0)) * mm)
     splitting = int(model.get("bremsstrahlung_splitting_factor", 1))
     if splitting > 1:
         versa.enable_brem_splitting(sim, linac_name, splitting_factor=splitting)
 
     dose = sim.add_actor("DoseActor", "dose")
-    dose.attached_to = patient.name
+    dose.attached_to = volume.name
     dose.size = [int(x) for x in grid["size_xyz"]]
     dose.spacing = [float(x) * mm for x in grid["spacing_xyz_mm"]]
     dose.output_coordinate_system = "attached_to_image"
+    dose.score_in = "material"
     dose.dose.active = True
     dose.dose.output_filename = "dose.mhd"
     dose.dose_uncertainty.active = True
@@ -144,6 +200,8 @@ def run_beam(runtime_path: str | Path, beam_index: int) -> Path:
         "run_duration_seconds": duration / gate.g4_units.s,
         "run_timing_intervals": [[float(a), float(b)] for a, b in intervals],
     }
+    if material_audit is not None:
+        manifest["patient_geant4_materials"] = material_audit
     temporary_path = manifest_path.with_suffix(".tmp")
     temporary_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     temporary_path.replace(manifest_path)

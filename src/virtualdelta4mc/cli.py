@@ -15,10 +15,12 @@ from virtualdelta4mc.job import prepare_job, validate_job
 from virtualdelta4mc.models import JobConfig
 from virtualdelta4mc.part10 import normalize_part10
 from virtualdelta4mc.rtplan import inspect_rtplan
+from virtualdelta4mc import __version__
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="virtualdelta4mc", description="VMAT secondary dose calculation on a virtual phantom")
+    parser = argparse.ArgumentParser(prog="virtualdelta4mc", description="VMAT secondary dose calculation on a phantom or patient planning CT")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
     inspect_p = sub.add_parser("inspect-plan", help="inspect an RTPLAN")
     inspect_p.add_argument("rtplan")

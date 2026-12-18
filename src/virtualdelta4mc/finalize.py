@@ -6,7 +6,9 @@ import html
 import json
 import numpy as np
 
-from .dicom_dose import _pydicom, load_tps_reference_rtdose, validate_tps_reference_identity, write_rtdose
+from .dicom_dose import (
+    _pydicom, load_tps_reference_rtdose, validate_patient_dose_reference, validate_tps_reference_identity, write_rtdose,
+)
 from .gamma import gamma_3d
 from .mhd import read_mhd, write_mhd
 from .models import GridGeometry
@@ -28,20 +30,38 @@ def _html_report(summary: dict) -> str:
     gamma = summary.get("gamma") or {}
     rows = "".join(f"<tr><th>{esc(k)}</th><td>{esc(v)}</td></tr>" for k, v in gamma.items())
     beams = "".join(
-        f"<tr><td>{b['beam_number']}</td><td>{b['mu']:.3f}</td><td>{b['requested_histories']:,}</td>"
+        f"<tr><td>{b['beam_number']}</td><td>{b['mu']:.3f}</td><td>{b['mu_in_exported_dose']:.3f}</td>"
+        f"<td>{b['requested_histories']:,}</td>"
         f"<td>{esc(b['actual_histories'] if b['actual_histories'] is not None else 'unavailable')}</td>"
         f"<td>{b['scale']:.8g}</td></tr>"
         for b in summary["beam_scaling"]
     )
     warnings = "".join(f"<li>{esc(w)}</li>" for w in summary.get("warnings", [])) or "<li>None</li>"
+    patient_ct = summary.get("patient_ct")
+    fractions = summary["fractions_in_export"]
+    delivery = "delivery" if fractions == 1 else "deliveries"
+    calibration_section = ""
+    if patient_ct is not None:
+        calibration_section = (
+            "<h2>Patient CT calibration</h2>"
+            f"<p>Calibration <strong>{esc(patient_ct['calibration_id'])}</strong> "
+            f"({esc(patient_ct['curve_quantity'])}), {len(patient_ct['geant4_materials'])} occupied material bins. "
+            f"Input HU range {esc(patient_ct['observed_hu_range'])}.</p>"
+            f"<p>Local dose to medium. TPS dose convention confirmation "
+            f"{esc(patient_ct['reference_medium_source'] or 'unavailable for transport-only runs')}. "
+            f"<a href=\"prepared/ct_calibration.json\">Calibration and bin audit</a>.</p>"
+        )
     return f"""<!doctype html>
 <html><head><meta charset="utf-8"><title>VirtualDelta4MC report</title>
 <style>body{{font:15px Arial,sans-serif;max-width:1000px;margin:2rem auto;line-height:1.45}}table{{border-collapse:collapse;width:100%;margin:1rem 0}}th,td{{border:1px solid #bbb;padding:.45rem;text-align:left}}th{{background:#eef2f6}}.warning{{background:#fff3cd;padding:1rem;border-left:5px solid #d39e00}}code{{background:#eee;padding:.15rem .3rem}}</style></head>
 <body><h1>VirtualDelta4MC calculation report</h1>
 <div class="warning"><strong>Research/commissioning status:</strong> {esc(summary['calculation_status'])}</div>
-<h2>Dose construction</h2><table><tr><th>Beam</th><th>MU</th><th>Requested histories</th><th>Actual histories</th><th>Raw-dose multiplier</th></tr>{beams}</table>
+<h2>Dose construction</h2>
+<p>{esc(summary['mode'].capitalize())} geometry. The dose represents {fractions} planned {delivery}.</p>
+<table><tr><th>Beam</th><th>MU per delivery</th><th>MU in exported dose</th><th>Requested histories</th><th>Actual histories</th><th>Raw-dose multiplier</th></tr>{beams}</table>
 <p>Normalization/calibration mode: <strong>{esc(summary['scaling_mode'])}</strong></p>
 <p>Exported MC dose units: <strong>{esc(summary['dicom_dose_units'])}</strong>. {esc(summary['evaluated_dose_basis'])}</p>
+{calibration_section}
 <h2>3-D comparison</h2><table>{rows}</table>
 <h2>Warnings</h2><ul>{warnings}</ul>
 <h2>Outputs</h2><p>Monte Carlo RTDOSE: <code>{esc(summary['outputs']['rtdose'] or 'not generated')}</code><br>Metric maps: <code>{esc(summary['outputs'].get('metrics_npz', 'not generated'))}</code></p>
@@ -58,12 +78,21 @@ def finalize_job(runtime_path: str | Path) -> dict:
     out = Path(config["output_directory"]).resolve()
     grid = GridGeometry.from_dict(runtime["grid"])
     requires_manifest = runtime.get("format_version", 1) >= 2
+    patient = config.get("mode") == "patient"
+    fractions = int(runtime["fractions_in_export"]) if patient else 1
     runtime_digest = sha256(runtime_bytes).hexdigest()
     warnings = list(runtime.get("warnings", []))
     override = config.get("absolute_scale_override")
     particles_per_mu = (model.get("absolute_calibration") or {}).get("source_particles_per_mu")
-    raw_beams: list[np.ndarray] = []
-    actual_counts: list[int | None] = []
+    if patient and (fractions <= 0 or override is not None):
+        raise ValueError("Patient dose requires a positive planned fraction count and model-based absolute calibration or relative mode")
+    if override is not None and (not np.isfinite(float(override)) or float(override) <= 0):
+        raise ValueError("The absolute raw-dose multiplier must be finite and positive")
+    if particles_per_mu is not None and override is None and (not np.isfinite(float(particles_per_mu)) or float(particles_per_mu) <= 0):
+        raise ValueError("The source particles/MU must be finite and positive")
+    geant4_materials = None
+    dose = np.zeros(grid.size_xyz[::-1], dtype=np.float64)
+    beam_scaling = []
     for beam_job in runtime["beam_jobs"]:
         path = Path(beam_job["dose_mhd_path"])
         beam_number = int(beam_job["beam"]["number"])
@@ -77,6 +106,11 @@ def finalize_job(runtime_path: str | Path) -> dict:
                 count = int(manifest["actual_histories"])
                 if count <= 0:
                     raise ValueError(f"Beam {beam_number} did not record positive actual histories")
+            if patient:
+                used_materials = manifest.get("patient_geant4_materials")
+                if not used_materials or (geant4_materials is not None and geant4_materials != used_materials):
+                    raise ValueError("Patient beam manifests need consistent Geant4 CT material audits")
+                geant4_materials = used_materials
             path = Path(manifest["dose_path"])
         if count is None and (requires_manifest or (particles_per_mu is not None and override is None)):
             raise ValueError(f"Beam {beam_number} needs actual primary histories. Run simulate with this release.")
@@ -95,86 +129,87 @@ def finalize_job(runtime_path: str | Path) -> dict:
                 raise ValueError(f"Beam {beam_number} dose image does not match the prepared LPS grid")
         if not np.all(np.isfinite(array)) or np.any(array < 0):
             raise ValueError(f"Beam {beam_number} has invalid scored dose values")
-        raw_beams.append(array.astype(np.float64))
-        actual_counts.append(count)
+        mu = float(beam_job["beam"]["beam_meterset_mu"])
+        if override is not None:
+            scale = float(override)
+        else:
+            histories = count if count is not None else int(beam_job["histories"])
+            scale = mu * fractions / histories
+            if particles_per_mu is not None:
+                scale *= float(particles_per_mu)
+        # Accumulate one scored beam at a time and limit temporary arrays to a slice.
+        for target, raw in zip(dose, array, strict=True):
+            target += np.multiply(raw, scale, dtype=np.float64)
+        beam_scaling.append({
+            "beam_number": beam_number, "mu": mu, "mu_in_exported_dose": mu * fractions,
+            "histories": int(beam_job["histories"]), "requested_histories": int(beam_job["histories"]),
+            "actual_histories": count, "scale": scale,
+        })
+        del array
+
+    max_raw = float(np.max(dose))
+    if not np.isfinite(max_raw) or max_raw <= 0:
+        raise ValueError("The accumulated dose is zero or nonfinite throughout the CT")
 
     reference = reference_grid = None
     if config.get("reference_rtdose_path"):
         reference, reference_grid, reference_ds = load_tps_reference_rtdose(config["reference_rtdose_path"])
         if grid.frame_of_reference_uid != reference_grid.frame_of_reference_uid:
-            raise ValueError("Reference RTDOSE and MC phantom use different Frames of Reference")
+            raise ValueError("Reference RTDOSE and MC CT use different Frames of Reference")
         if requires_manifest:
             plan = _pydicom().dcmread(runtime["dose_reference_rtplan_path"], stop_before_pixels=True)
-            validate_tps_reference_identity(reference_ds, plan.SOPInstanceUID,
-                                            runtime["ct_study_instance_uid"], grid.frame_of_reference_uid)
+            validate_tps_reference_identity(
+                reference_ds, plan.SOPInstanceUID, runtime["ct_study_instance_uid"],
+                grid.frame_of_reference_uid, patient=patient,
+            )
+        if patient:
+            validate_patient_dose_reference(
+                reference_ds, runtime["patient_rtstruct_sop_instance_uid"], fractions, config.get("reference_dose_medium"),
+            )
 
-    beam_scaling = []
     dose_units = "RELATIVE"
     dose_basis = "MC maximum normalized to 1 (no TPS reference)."
     if override is not None:
-        if not np.isfinite(float(override)) or float(override) <= 0:
-            raise ValueError("The absolute raw-dose multiplier must be finite and positive")
         dose_units = "GY"
         dose_basis = "User-supplied absolute scale. Commissioning required."
-        scales = [float(override)] * len(raw_beams)
         scaling_mode = "user absolute raw-dose multiplier"
         calculation_status = "ABSOLUTE CANDIDATE—requires evidence that the supplied multiplier is commissioned for this model."
     elif particles_per_mu is not None:
-        if not np.isfinite(float(particles_per_mu)) or float(particles_per_mu) <= 0:
-            raise ValueError("The source particles/MU must be finite and positive")
         dose_units = "GY"
         dose_basis = "Model primaries/MU and actual counts. Commissioning required."
-        scales = [
-            float(particles_per_mu) * float(job["beam"]["beam_meterset_mu"]) / count
-            for job, count in zip(runtime["beam_jobs"], actual_counts, strict=True)
-        ]
         scaling_mode = "commissioned source particles per MU"
         calculation_status = "ABSOLUTE CANDIDATE—clinical use requires completed commissioning and independent end-to-end validation."
     else:
-        if any(count is None for count in actual_counts):
+        if any(beam["actual_histories"] is None for beam in beam_scaling):
             warnings.append("Legacy relative analysis used requested histories for beams with no actual counts.")
-        scales = [
-            float(job["beam"]["beam_meterset_mu"]) / (count if count is not None else int(job["histories"]))
-            for job, count in zip(runtime["beam_jobs"], actual_counts, strict=True)
-        ]
-        raw_sum = sum(a * s for a, s in zip(raw_beams, scales))
         if reference is not None:
-            mc_on_reference = resample_array(raw_sum, grid, reference_grid, cval=np.nan)
-            relative_scale = _relative_fit(mc_on_reference, reference)
-            scales = [relative_scale * scale for scale in scales]
+            relative_scale = _relative_fit(resample_array(dose, grid, reference_grid, cval=np.nan), reference)
             dose_basis = "Relative TPS fit. One unit equals one Gy on the TPS scale."
             scaling_mode = "relative least-squares fit to TPS dose above 20%"
             calculation_status = "RELATIVE QA ONLY—not an independent absolute-dose or MU check."
         else:
-            max_raw = float(np.max(raw_sum))
-            if max_raw <= 0:
-                raise ValueError("The scored dose is zero throughout the phantom")
-            scales = [scale / max_raw for scale in scales]
+            relative_scale = 1.0 / max_raw
             scaling_mode = "relative normalization to MC maximum = 1"
             calculation_status = "RELATIVE DOSE ONLY—no TPS comparison and no absolute calibration."
-    dose = np.zeros_like(raw_beams[0], dtype=np.float64)
-    for job, raw, scale, count in zip(runtime["beam_jobs"], raw_beams, scales, actual_counts, strict=True):
-        dose += raw * scale
-        beam_scaling.append({
-            "beam_number": int(job["beam"]["number"]),
-            "mu": float(job["beam"]["beam_meterset_mu"]),
-            "histories": int(job["histories"]),
-            "requested_histories": int(job["histories"]),
-            "actual_histories": count,
-            "scale": float(scale),
-        })
-    if not np.any(dose > 0):
-        raise ValueError("The scored dose is zero throughout the phantom")
+        dose *= relative_scale
+        for beam in beam_scaling:
+            beam["scale"] *= relative_scale
+    if patient:
+        dose_basis += f" Patient dose to medium over {fractions} planned deliveries."
     write_mhd(out / "mc_dose_lps.mhd", dose, grid.spacing_xyz_mm, grid.origin_lps_mm, grid.direction)
     rtplan_path = runtime.get("dose_reference_rtplan_path", runtime.get("verification_rtplan_path", config["rtplan_path"]))
     rtdose_path = None
     if rtplan_path:
+        comment = f"Dose to medium, {fractions} planned deliveries, {dose_units}" if patient else dose_basis
         rtdose_path = write_rtdose(
             out / "VirtualDelta4MC_RTDose.dcm", dose, grid, config["ct_directory"], rtplan_path,
             "VirtualDelta4MC relative/normalized dose" if dose_units == "RELATIVE" else "VirtualDelta4MC dose",
-            dose_units=dose_units, dose_comment=dose_basis, ct_series_uid=runtime.get("ct_series_instance_uid"),
+            dose_units=dose_units, dose_comment=comment, ct_series_uid=runtime.get("ct_series_instance_uid"),
+            dose_to_medium=patient,
         )
     summary = {
+        "mode": "patient" if patient else "phantom",
+        "fractions_in_export": fractions,
         "scaling_mode": scaling_mode,
         "calculation_status": calculation_status,
         "dicom_dose_units": dose_units,
@@ -185,6 +220,19 @@ def finalize_job(runtime_path: str | Path) -> dict:
         "outputs": {"rtdose": str(rtdose_path) if rtdose_path is not None else None,
                     "dose_mhd": str(out / "mc_dose_lps.mhd")},
     }
+    if patient:
+        calibration = runtime["patient_ct_materials"]
+        summary["patient_ct"] = {
+            "calibration_id": calibration["calibration_id"],
+            "curve_quantity": calibration["curve_quantity"],
+            "source_sha256": calibration["source_sha256"],
+            "observed_hu_range": calibration["observed_hu_range"],
+            "dose_medium": "DOSE_TO_MEDIUM",
+            "reference_medium_source": runtime["patient_reference_medium_source"],
+            "geant4_materials": geant4_materials,
+            "calibration_audit_path": runtime["patient_calibration_audit_path"],
+            "material_index_path": runtime["patient_material_mhd_path"],
+        }
     if reference is not None:
         result = gamma_3d(
             reference, reference_grid, dose, grid,

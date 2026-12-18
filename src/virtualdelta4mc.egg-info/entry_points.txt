@@ -1,0 +1,3 @@
+[console_scripts]
+virtualdelta4mc = virtualdelta4mc.cli:main
+virtualdelta4mc-gui = virtualdelta4mc.gui:main

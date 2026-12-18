@@ -96,26 +96,32 @@ def gamma_3d(
         zero_values = zero_values[overlaps]
         ref_values = ref[tuple(idx.T)]
         criterion = np.maximum(ref_values * dose_percent / 100.0, 1e-12) if local else np.full_like(ref_values, norm * dose_percent / 100.0)
-        best_g2 = np.full(len(idx), np.inf)
-        best_dd = np.full(len(idx), np.nan)
-        best_r = np.full(len(idx), np.nan)
-        for offset, radius in zip(offsets_idx, radii):
-            sample_idx = zero_idx + offset
-            values = map_coordinates(eva, sample_idx.T, order=1, mode="constant", cval=np.nan, prefilter=False)
-            dd = values - ref_values
-            g2 = (dd / criterion) ** 2 + (radius / distance_mm) ** 2
-            update = np.isfinite(g2) & (g2 < best_g2)
-            best_g2[update] = g2[update]
-            best_dd[update] = dd[update]
-            best_r[update] = radius
-            if radius > 0 and np.all(best_g2 <= (radius / distance_mm) ** 2):
+        same_point_dd = zero_values - ref_values
+        best_g2 = (same_point_dd / criterion) ** 2
+        best_dd = same_point_dd.copy()
+        best_r = np.zeros(len(idx))
+        active = np.arange(len(idx))
+        for offset, radius in zip(offsets_idx[1:], radii[1:], strict=True):
+            # Sorted radii bound the best gamma any later offset can achieve.
+            spatial_g2 = (radius / distance_mm) ** 2
+            active = active[best_g2[active] > spatial_g2]
+            if active.size == 0:
                 break
+            sample_idx = zero_idx[active] + offset
+            values = map_coordinates(eva, sample_idx.T, order=1, mode="constant", cval=np.nan, prefilter=False)
+            dd = values - ref_values[active]
+            g2 = (dd / criterion[active]) ** 2 + spatial_g2
+            update = np.isfinite(g2) & (g2 < best_g2[active])
+            winners = active[update]
+            best_g2[winners] = g2[update]
+            best_dd[winners] = dd[update]
+            best_r[winners] = radius
         out_index = tuple(idx.T)
         gamma_map[out_index] = np.sqrt(best_g2).astype(np.float32)
         component_denominator = np.maximum(np.abs(ref_values), 1e-12) if local else norm
         dose_component[out_index] = (100.0 * best_dd / component_denominator).astype(np.float32)
         distance_component[out_index] = best_r.astype(np.float32)
-        same_point[out_index] = (100.0 * (zero_values - ref_values) / component_denominator).astype(np.float32)
+        same_point[out_index] = (100.0 * same_point_dd / component_denominator).astype(np.float32)
     valid = np.isfinite(gamma_map) & mask
     values = gamma_map[valid]
     if len(values) == 0:

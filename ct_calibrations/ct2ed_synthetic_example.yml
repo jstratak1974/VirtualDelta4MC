@@ -1,0 +1,48 @@
+# Demonstration curve for the bundled synthetic CT only.
+# For a scanner-specific calibration, use a measured table for the acquisition
+# and reconstruction protocol, commission the tissue intervals, change the ID,
+# and remove synthetic_example or set it to false after local validation.
+calibration_id: synthetic-ct2ed-example
+synthetic_example: true
+
+# red = electron density / electron density of Geant4 standard water.
+# If your measured table gives mass density, use mass_density_g_cm3 instead
+# and supply mass density values in g/cm3.
+curve_quantity: red
+curve:
+  - [-1024, 0.000]
+  - [-1000, 0.000]
+  - [-975, 0.002]
+  - [-950, 0.050]
+  - [-750, 0.260]
+  - [-150, 0.850]
+  - [-100, 0.930]
+  - [0, 1.000]
+  - [150, 1.100]
+  - [600, 1.400]
+  - [1200, 1.750]
+  - [3071, 2.500]
+# To use a CSV, remove the entire curve key above and use a path relative
+# to this YAML. The CSV header is hu,red (or hu,mass_density_g_cm3).
+# curve_csv: scanner_protocol_ct2ed.csv
+
+# Maximum bin width in the units of curve_quantity.
+max_bin_width: 0.020
+
+# Each entry starts a composition interval at the stated HU.
+# The final interval ends at the last HU in the calibration curve.
+tissues:
+  - [-1024, G4_AIR]
+  - [-975, G4_LUNG_ICRP]
+  - [-150, G4_ADIPOSE_TISSUE_ICRP]
+  - [-35, G4_TISSUE_SOFT_ICRP]
+  - [200, G4_BONE_COMPACT_ICRU]
+  - [700, G4_BONE_CORTICAL_ICRP]
+
+# Optional DICOM checks for use with a specific scanner and protocol.
+# scanner_match:
+#   Manufacturer: "Your manufacturer"
+#   ManufacturerModelName: "Your scanner model"
+#   DeviceSerialNumber: "Your scanner serial"
+#   KVP: 120
+#   ConvolutionKernel: "Your reconstruction kernel"

@@ -9,6 +9,9 @@ from . import __version__
 from .models import GridGeometry
 from .part10 import read_rt_dicom
 
+# pydicom 3.0's dictionary predates this attribute, so use its tag.
+DOSE_MEDIUM_TAG = 0x30040084
+
 
 def _pydicom():
     try:
@@ -71,16 +74,46 @@ def load_tps_reference_rtdose(path: str | Path) -> tuple[np.ndarray, GridGeometr
     return dose, geometry, ds
 
 
-def validate_tps_reference_identity(ds, plan_uid: str, study_uid: str, frame_uid: str) -> None:
+def validate_tps_reference_identity(ds, plan_uid: str, study_uid: str, frame_uid: str, *, patient=False) -> None:
+    scope = "patient" if patient else "phantom"
+    plan_label = "patient RTPLAN" if patient else "phantom verification RTPLAN"
     if ds.get("FrameOfReferenceUID") != frame_uid or ds.get("StudyInstanceUID") != study_uid:
-        raise ValueError("The TPS RTDOSE must be in the phantom CT study and Frame of Reference")
+        raise ValueError(f"The TPS RTDOSE must be in the {scope} CT study and Frame of Reference")
     references = ds.get("ReferencedRTPlanSequence", [])
     if len(references) != 1 or references[0].get("ReferencedSOPInstanceUID") != plan_uid:
-        raise ValueError("The TPS RTDOSE must reference the selected phantom verification RTPLAN")
+        raise ValueError(f"The TPS RTDOSE must reference the selected {plan_label}")
     if ds.get("DoseSummationType") != "PLAN":
+        if patient:
+            raise ValueError("Patient comparison requires the TPS PLAN RTDOSE summed over the planned fractions")
         raise ValueError("Export a PLAN RTDOSE from a TPS phantom verification RTPLAN for one delivery")
     if ds.get("DoseType") != "PHYSICAL":
         raise ValueError("The TPS reference RTDOSE must contain physical dose")
+
+
+def validate_patient_dose_reference(ds, structure_uid: str, fractions: int, declared_medium: str | None) -> str:
+    references = ds.get("ReferencedStructureSetSequence", [])
+    if references and (len(references) != 1 or references[0].get("ReferencedSOPInstanceUID") != structure_uid):
+        raise ValueError("Patient TPS RTDOSE must reference the same RTSTRUCT as the selected RTPLAN")
+    # Number of Fractions Included may be available in a Plan Overview item.
+    for item in ds.get("PlanOverviewSequence", []):
+        if item.get("NumberOfFractionsIncluded") is not None and int(item.NumberOfFractionsIncluded) != fractions:
+            raise ValueError("Patient TPS RTDOSE fraction count differs from the RTPLAN")
+    correction = ds.get("TissueHeterogeneityCorrection", [])
+    correction = [correction] if isinstance(correction, str) else correction
+    if set(correction or []) & {"ROI_OVERRIDE", "WATER"}:
+        raise ValueError("Patient TPS RTDOSE uses density overrides or a homogeneous water calculation")
+
+    encoded = ds[DOSE_MEDIUM_TAG].value if DOSE_MEDIUM_TAG in ds else ""
+    if isinstance(encoded, bytes):
+        encoded = encoded.decode("ascii").strip(" \x00")
+    encoded = str(encoded or "").strip()
+    if encoded and encoded != "DOSE_TO_MEDIUM":
+        raise ValueError(f"Patient transport scores dose to medium. TPS RTDOSE declares {encoded}.")
+    if declared_medium not in (None, "medium"):
+        raise ValueError("Patient reference_dose_medium must be medium for this dose-to-medium calculation")
+    if not encoded and declared_medium != "medium":
+        raise ValueError("TPS dose medium is absent. Check the TPS calculation settings and confirm dose to medium.")
+    return "DICOM Dose Deposition Calculation Medium" if encoded else "User-confirmed TPS dose to medium"
 
 
 def _first_ct_dataset(ct_directory: str | Path, series_uid: str | None = None):
@@ -107,6 +140,7 @@ def write_rtdose(
     dose_units: str = "GY",
     dose_comment: str | None = None,
     ct_series_uid: str | None = None,
+    dose_to_medium: bool = False,
 ) -> Path:
     pydicom = _pydicom()
     from pydicom.dataset import FileDataset, FileMetaDataset
@@ -123,7 +157,7 @@ def write_rtdose(
     expected_frame = geometry.frame_of_reference_uid or ct.get("FrameOfReferenceUID")
     if (plan.get("StudyInstanceUID") != ct.get("StudyInstanceUID") or
             plan.get("FrameOfReferenceUID") != expected_frame or ct.get("FrameOfReferenceUID") != expected_frame):
-        raise ValueError("Output RTDOSE requires a reference RTPLAN in the phantom Study and Frame of Reference")
+        raise ValueError("Output RTDOSE requires a reference RTPLAN in the CT Study and Frame of Reference")
     sop_uid = generate_uid()
     file_meta = FileMetaDataset()
     file_meta.MediaStorageSOPClassUID = RTDoseStorage
@@ -177,6 +211,8 @@ def write_rtdose(
     ds.DoseType = "PHYSICAL"
     ds.DoseSummationType = "PLAN"
     ds.TissueHeterogeneityCorrection = "IMAGE"
+    if dose_to_medium:
+        ds.add_new(DOSE_MEDIUM_TAG, "CS", "DOSE_TO_MEDIUM")
     max_dose = float(np.max(dose))
     scaling = max_dose / (2**32 - 1) if max_dose > 0 else 1.0
     scaling = max(scaling, float(np.finfo(np.float64).tiny))

@@ -1,0 +1,18 @@
+{
+  "mode": "patient",
+  "ct_directory": "input/patient_case/CT",
+  "rtplan_path": "input/patient_case/RP.dcm",
+  "patient_rtstruct_path": "input/patient_case/RS.dcm",
+  "reference_rtdose_path": "input/patient_case/RD.dcm",
+  "reference_dose_medium": null,
+  "ct_calibration_path": "ct_calibrations/ct2ed_synthetic_example.yml",
+  "machine_model_path": "machine_models/elekta_versa_research_example.yaml",
+  "output_directory": "results/patient_case",
+  "histories": 1000000,
+  "threads": 2,
+  "gamma_dose_percent": 3.0,
+  "gamma_distance_mm": 2.0,
+  "gamma_threshold_percent": 10.0,
+  "gamma_local": false,
+  "interpolation_fraction": 5
+}

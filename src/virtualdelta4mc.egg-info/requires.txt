@@ -1,0 +1,14 @@
+numpy>=1.26
+scipy>=1.11
+pydicom>=3.0
+SimpleITK>=2.3
+PyYAML>=6.0
+PySide6>=6.6
+
+[montecarlo]
+opengate==10.0.2
+opengate-core==10.0.2
+itk==5.4.0
+
+[test]
+pytest>=8.0

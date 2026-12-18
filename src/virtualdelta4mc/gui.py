@@ -6,6 +6,7 @@ import os
 import sys
 
 from .models import JobConfig
+from . import __version__
 
 
 def main(argv=None) -> int:
@@ -47,24 +48,33 @@ def main(argv=None) -> int:
     class Window(QMainWindow):
         def __init__(self):
             super().__init__()
-            self.setWindowTitle("VirtualDelta4MC — VMAT phantom secondary dose")
+            self.setWindowTitle(f"VirtualDelta4MC {__version__} — VMAT secondary dose")
             self.resize(1000, 760)
             self.process = None
             tabs = QTabWidget()
             self.setCentralWidget(tabs)
             input_tab = QWidget()
             form = QFormLayout(input_tab)
+            self.mode = QComboBox()
+            self.mode.addItem("Virtual / physical phantom", "phantom")
+            self.mode.addItem("Patient planning CT", "patient")
             self.ct = PathRow("dir")
             self.plan = PathRow("file", "DICOM files (*.dcm);;All files (*)")
             self.structure = PathRow("file", "DICOM files (*.dcm);;All files (*)")
             self.ref = PathRow("file", "DICOM files (*.dcm);;All files (*)")
             self.model = PathRow("file", "YAML files (*.yaml *.yml);;All files (*)")
+            self.calibration = PathRow("file", "YAML files (*.yaml *.yml);;All files (*)")
             self.output = PathRow("dir")
+            self.confirm_medium = QCheckBox("TPS dose to medium confirmed")
+            self.confirm_medium.setToolTip("Use when the TPS RTDOSE omits the dose deposition medium. Check the TPS settings.")
+            form.addRow("Calculation geometry", self.mode)
             form.addRow("Virtual phantom CT directory", self.ct)
             form.addRow("VMAT RTPLAN (TPS verification for comparison)", self.plan)
             form.addRow("Phantom RTSTRUCT for a derived plan (optional)", self.structure)
             form.addRow("TPS RTDOSE on phantom", self.ref)
             form.addRow("Commissioned machine model", self.model)
+            form.addRow("Patient CT calibration", self.calibration)
+            form.addRow("TPS dose convention", self.confirm_medium)
             form.addRow("Output directory", self.output)
             tabs.addTab(input_tab, "Inputs")
 
@@ -90,6 +100,20 @@ def main(argv=None) -> int:
             settings.addRow("Phantom isocentre (LPS mm)", self.iso)
             tabs.addTab(settings_tab, "Calculation")
 
+            def update_mode():
+                patient = self.mode.currentData() == "patient"
+                form.labelForField(self.ct).setText("Patient planning CT directory" if patient else "Virtual phantom CT directory")
+                form.labelForField(self.plan).setText("Original patient RTPLAN" if patient else "VMAT RTPLAN (TPS verification for comparison)")
+                form.labelForField(self.structure).setText("Patient RTSTRUCT linked by RTPLAN" if patient else "Phantom RTSTRUCT for a derived plan (optional)")
+                form.labelForField(self.ref).setText("TPS total-plan RTDOSE on patient CT" if patient else "TPS RTDOSE on phantom")
+                form.setRowVisible(self.calibration, patient)
+                form.setRowVisible(self.confirm_medium, patient)
+                settings.setRowVisible(self.iso, not patient)
+                settings.setRowVisible(self.scale, not patient)
+
+            self.mode.currentIndexChanged.connect(update_mode)
+            update_mode()
+
             run_tab = QWidget()
             run_layout = QVBoxLayout(run_tab)
             caution = QLabel("Research software. Do not use for clinical decisions until the exact linac, energy, MLC, CT-to-material calibration and absolute dose have passed commissioning and end-to-end validation.")
@@ -111,12 +135,16 @@ def main(argv=None) -> int:
             self.stop_button.clicked.connect(self.stop)
 
         def config(self) -> JobConfig:
+            mode = self.mode.currentData()
+            patient = mode == "patient"
             required = {"CT directory": self.ct.text(), "RTPLAN": self.plan.text(), "machine model": self.model.text(), "output directory": self.output.text()}
+            if patient:
+                required.update({"patient RTSTRUCT": self.structure.text(), "patient CT calibration": self.calibration.text()})
             missing = [k for k, v in required.items() if not v]
             if missing:
                 raise ValueError("Missing: " + ", ".join(missing))
-            scale_text = self.scale.text().strip()
-            iso_text = self.iso.text().strip()
+            scale_text = "" if patient else self.scale.text().strip()
+            iso_text = "" if patient else self.iso.text().strip()
             iso = None
             if iso_text:
                 values = [float(x.strip()) for x in iso_text.split(",")]
@@ -130,7 +158,11 @@ def main(argv=None) -> int:
                 gamma_threshold_percent=self.threshold.value(), gamma_local=self.local.isChecked(),
                 interpolation_fraction=self.interp.value(), absolute_scale_override=float(scale_text) if scale_text else None,
                 phantom_isocenter_lps_mm=iso,
-                phantom_rtstruct_path=self.structure.text() or None,
+                phantom_rtstruct_path=(self.structure.text() or None) if not patient else None,
+                mode=mode,
+                patient_rtstruct_path=self.structure.text() if patient else None,
+                ct_calibration_path=self.calibration.text() if patient else None,
+                reference_dose_medium="medium" if patient and self.confirm_medium.isChecked() else None,
             )
 
         def launch(self, action):

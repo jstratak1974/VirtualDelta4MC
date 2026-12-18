@@ -89,6 +89,10 @@ class JobConfig:
     absolute_scale_override: float | None = None
     phantom_isocenter_lps_mm: tuple[float, float, float] | None = None
     phantom_rtstruct_path: str | None = None
+    mode: str = "phantom"
+    patient_rtstruct_path: str | None = None
+    ct_calibration_path: str | None = None
+    reference_dose_medium: str | None = None
 
     def save(self, path: str | Path) -> None:
         Path(path).write_text(json.dumps(asdict(self), indent=2), encoding="utf-8")
