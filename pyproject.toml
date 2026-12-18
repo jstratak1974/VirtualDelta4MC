@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "virtualdelta4mc"
-version = "0.1.2"
+version = "0.1.3"
 description = "Research framework for CT-phantom VMAT secondary dose calculation with OpenGATE/Geant4"
 readme = "README.md"
 requires-python = ">=3.10"

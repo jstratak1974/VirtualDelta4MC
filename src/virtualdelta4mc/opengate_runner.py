@@ -11,6 +11,37 @@ from virtualdelta4mc.rtplan import transport_parameters
 # HFS with a zero couch angle. This is the LPS-to-IEC rotation used by
 # the pinned OpenGATE Versa head contribution. Dose files stay in LPS.
 LPS_TO_IEC = np.array([[1., 0., 0.], [0., 0., 1.], [0., -1., 0.]])
+DELTA4_WATER_MATERIAL = "Delta4_Water_RED114"
+DELTA4_WATER_RED = 1.14
+
+
+def _register_delta4_water(sim, g_cm3: float) -> None:
+    import opengate_core as g4
+
+    water = g4.G4NistManager.Instance().FindOrBuildMaterial("G4_WATER")
+    scaled_water = g4.G4Material(
+        DELTA4_WATER_MATERIAL,
+        DELTA4_WATER_RED * water.GetDensity(),
+        1,
+        water.GetState(),
+        water.GetTemperature(),
+        water.GetPressure(),
+    )
+    scaled_water.AddMaterial(water, 1.0)
+    scaled_water.GetIonisation().SetMeanExcitationEnergy(
+        water.GetIonisation().GetMeanExcitationEnergy()
+    )
+    red = scaled_water.GetTotNbOfElectPerVolume() / water.GetTotNbOfElectPerVolume()
+    if not np.isclose(red, DELTA4_WATER_RED, rtol=0.0, atol=1e-12):
+        raise RuntimeError(f"Delta4 water material has unexpected relative electron density {red:.12g}")
+
+    # Register the constructed Geant4 material for the ImageVolume lookup.
+    sim.volume_manager.material_database.g4_materials[DELTA4_WATER_MATERIAL] = scaled_water
+    print(
+        f"Phantom material {DELTA4_WATER_MATERIAL}, "
+        f"density {scaled_water.GetDensity() / g_cm3:.6f} g/cm3, RED {red:.6f}",
+        flush=True,
+    )
 
 
 def run_beam(runtime_path: str | Path, beam_index: int) -> Path:
@@ -67,7 +98,12 @@ def run_beam(runtime_path: str | Path, beam_index: int) -> Path:
     patient.image = runtime["ct_mhd_path"]
     patient.mother = "world"
     patient.material = str(model.get("ct_default_material", "G4_AIR"))
-    patient.voxel_materials = [list(x) for x in model["ct_materials"]]
+    voxel_materials = [list(interval) for interval in model["ct_materials"]]
+    if patient.material == DELTA4_WATER_MATERIAL or any(
+        interval[2] == DELTA4_WATER_MATERIAL for interval in voxel_materials
+    ):
+        _register_delta4_water(sim, gate.g4_units.g_cm3)
+    patient.voxel_materials = voxel_materials
     patient.rotation = LPS_TO_IEC
     patient.translation = (LPS_TO_IEC @ np.asarray(runtime["gate_image_center_translation_mm"])) * mm
 

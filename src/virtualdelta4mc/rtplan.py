@@ -6,6 +6,7 @@ import math
 import numpy as np
 
 from .models import BeamSummary, PlanSummary
+from .part10 import read_rt_dicom
 
 
 def _require_pydicom():
@@ -115,10 +116,7 @@ def _transport_parameters(beam, beam_mu: float) -> dict[str, np.ndarray]:
 
 
 def inspect_rtplan(path: str | Path) -> PlanSummary:
-    pydicom = _require_pydicom()
-    ds = pydicom.dcmread(str(path), stop_before_pixels=True)
-    if str(getattr(ds, "Modality", "")) != "RTPLAN":
-        raise ValueError(f"Expected RTPLAN, found {getattr(ds, 'Modality', 'unknown')}")
+    ds = read_rt_dicom(path, "RTPLAN", stop_before_pixels=True)
     mu_by_beam = _fraction_metersets(ds)
     summary = PlanSummary(
         label=str(getattr(ds, "RTPlanLabel", Path(path).stem)),

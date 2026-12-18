@@ -1,4 +1,4 @@
-# VirtualDelta4MC 0.1.2
+# VirtualDelta4MC 0.1.3
 
 VirtualDelta4MC is a research framework for an independent VMAT dose calculation on a virtual homogeneous phantom. It reads a DICOM CT series and RT Plan, reproduces the dynamic delivery with OpenGATE 10/Geant4, writes a new DICOM RT Dose, and compares it with a TPS RT Dose using interpolated 3-D gamma analysis.
 
@@ -56,13 +56,25 @@ Load one intended CT series in a head-first supine (HFS) orientation. The compar
 
 ## Quick workflow
 
-1. Copy `machine_models/elekta_versa_research_example.yaml` and commission it; never edit the example into a clinical model without recording the evidence.
+1. Select the YAML for your phantom. The package includes a Versa HD 6 MV example and [the RED 1.14 Delta4 model](machine_models/elekta_versa_delta4_red114_dosimetry.yml) with comments for relative and absolute dosimetry.
 2. Start the GUI and select CT, RTPLAN, optional TPS RTDOSE, machine model and output directory.
 3. If CT and plan use different Frames of Reference, enter the phantom LPS isocentre and select a matching phantom RTSTRUCT for DICOM export. For TPS comparison, select the TPS verification plan as the input RTPLAN.
 4. Inspect the RTPLAN.
 5. Run **Validate + prepare** and review every warning.
 6. Run a low-history geometry test first, then a statistically adequate calculation.
 7. Review `report.html`, the DICOM RTDOSE and `comparison_metrics.npz`.
+
+## Automatic DICOM Part 10 preparation
+
+Select the original TPS RTPLAN and RTDOSE in the GUI or job JSON. **Inspect RTPLAN** and **Validate** can read supported datasets without a file header. **Validate + prepare** and **Run complete calculation** write Part 10 copies into `prepared/part10/` when needed. The prepared job uses those paths. Copies retain the original encoded datasets, SOP Instance UIDs, and dose-to-plan links. Header preparation uses the file's declared transfer syntax or the detected native encoding of a headerless dataset. [DICOM PS3.10](https://dicom.nema.org/medical/dicom/current/output/chtml/part10/chapter_7.html)
+
+The standalone batch command accepts one or more RTPLAN and RTDOSE files.
+
+```bash
+bash run_linux.sh --cli part10 "input/RP.dcm" "input/RD.dcm" --output-dir converted
+```
+
+The command reports the path for each file and returns a nonzero exit status if a file fails. For an existing Part 10 file it reports the original path. For a converted file it adds a digest to the output name so different exports with the same basename can coexist. An encapsulated dose dataset requires a declared Transfer Syntax UID. If a file fails decoding or SOP checks, re-export the DICOM object from the TPS.
 
 ## Command line
 
@@ -104,6 +116,7 @@ Example configuration:
 
 ## Outputs
 
+- `prepared/part10/` — Part 10 copies of the input RTPLAN and RTDOSE when header preparation is needed.
 - `prepared/VirtualDelta4MC_Verification_RTPlan.dcm` — derived, unapproved phantom plan;
 - `VirtualDelta4MC_RTDose.dcm` — accumulated MC dose on the phantom CT grid when a linked phantom plan is available;
 - `mc_dose_lps.mhd/.raw` — floating-point dose grid;
@@ -122,11 +135,11 @@ Example configuration:
 
 In TPS-fitting mode, one relative unit corresponds to one Gy on the TPS reference scale. The comparison archive records `evaluated_dose_units` and `evaluated_dose_basis`. `reference_dose_gy` is the TPS reference. Use `summary.json` for the units and basis of the companion MHD/RAW grid.
 
-`source_particles_per_mu` requires a traceable calibration and a positive Geant4 event count for each beam. The runtime manifest binds each beam result to its prepared job. Prepare and simulate cases again with v0.1.2 for study work because this release updates VMAT event scheduling, HFS patient positioning and actual-history scaling. Dose without a valid phantom plan link is available as MHD and a report.
+`source_particles_per_mu` requires a traceable calibration and a positive Geant4 event count for each beam. The runtime manifest binds each beam result to its prepared job. Prepare the job again to apply changes to selected inputs or model settings. Dose without a valid phantom plan link is available as MHD and a report.
 
 ## Release verification
 
-The Linux x86-64 build was exercised in a clean CPython 3.12.16 environment. OpenGATE 10.0.2 loaded all 12 Geant4 datasets and completed its 16-event transport check. All 15 synthetic tests passed. A synthetic two-arc plan ran with two Geant4 threads and produced per-beam primary counts, a relative RTDOSE linked to the TPS verification plan, and all four maps on the native TPS dose grid. The GUI main window was checked with Qt offscreen.
+The Linux release uses CPython 3.12 and OpenGATE 10.0.2. The regression suite checks Part 10 preparation, dose-to-plan identity, phantom matching, and RTDOSE export. A synthetic VMAT run checks the path from headerless RTPLAN and RTDOSE inputs through transport, dose export and gamma comparison.
 
 ## Safety status
 

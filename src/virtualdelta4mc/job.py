@@ -11,6 +11,7 @@ import yaml
 from .ct import prepare_ct, read_ct
 from .dicom_dose import _first_ct_dataset, load_tps_reference_rtdose, validate_tps_reference_identity
 from .models import JobConfig
+from .part10 import normalize_part10, read_rt_dicom
 from .rtplan import _transport_parameters, inspect_rtplan, selected_beam_numbers
 
 
@@ -181,7 +182,7 @@ def validate_job(config: JobConfig) -> list[str]:
     plan = inspect_rtplan(config.rtplan_path)
     ct_image, ct_frame_uid, ct_series_uid = read_ct(config.ct_directory)
     phantom_ct = _first_ct_dataset(config.ct_directory, ct_series_uid)
-    input_plan = _pydicom().dcmread(config.rtplan_path, stop_before_pixels=True)
+    input_plan = read_rt_dicom(config.rtplan_path, "RTPLAN", stop_before_pixels=True)
     if not ct_frame_uid or not phantom_ct.get("StudyInstanceUID"):
         raise ValueError("The phantom CT must identify its Study and Frame of Reference")
     if phantom_ct.get("PatientPosition") not in (None, "", "HFS"):
@@ -260,23 +261,33 @@ def prepare_job(config: JobConfig) -> Path:
     warnings = validate_job(config)
     out = Path(config.output_directory).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    plan = inspect_rtplan(config.rtplan_path)
+    part10_directory = out / "prepared" / "part10"
+    input_plan_path = normalize_part10(config.rtplan_path, part10_directory, "RTPLAN")
+    if input_plan_path != Path(config.rtplan_path).resolve():
+        warnings.append(f"Prepared a Part 10 RTPLAN copy at {input_plan_path}.")
+    input_dose_path = None
+    if config.reference_rtdose_path:
+        input_dose_path = normalize_part10(config.reference_rtdose_path, part10_directory, "RTDOSE")
+        if input_dose_path != Path(config.reference_rtdose_path).resolve():
+            warnings.append(f"Prepared a Part 10 RTDOSE copy at {input_dose_path}.")
+
+    plan = inspect_rtplan(input_plan_path)
     selected = selected_beam_numbers(plan, config.beam_numbers)
     beams = [b for b in plan.beams if b.number in selected]
     iso = tuple(config.phantom_isocenter_lps_mm or beams[0].isocenter_lps_mm)
     ct_path, grid, translation = prepare_ct(config.ct_directory, out / "prepared", iso)
     ct_series_uid = json.loads((out / "prepared" / "ct_geometry.json").read_text())["series_instance_uid"]
     phantom_ct = _first_ct_dataset(config.ct_directory, ct_series_uid)
-    input_plan = _pydicom().dcmread(config.rtplan_path, stop_before_pixels=True)
+    input_plan = _pydicom().dcmread(input_plan_path, stop_before_pixels=True)
     phantom_rtstruct = _read_phantom_rtstruct(config.phantom_rtstruct_path, phantom_ct) if config.phantom_rtstruct_path else None
     model = load_machine_model(config.machine_model_path)
     verification_plan = derive_verification_plan(
-        config.rtplan_path, selected, iso, grid.frame_of_reference_uid,
+        input_plan_path, selected, iso, grid.frame_of_reference_uid,
         out / "prepared" / "VirtualDelta4MC_Verification_RTPlan.dcm",
         phantom_ct=phantom_ct, phantom_rtstruct=phantom_rtstruct,
     )
-    if config.reference_rtdose_path:
-        dose_reference_plan = Path(config.rtplan_path).resolve()
+    if input_dose_path is not None:
+        dose_reference_plan = input_plan_path
     elif phantom_rtstruct is not None or _phantom_plan_matches(input_plan, phantom_ct):
         dose_reference_plan = verification_plan
     else:
@@ -300,9 +311,12 @@ def prepare_job(config: JobConfig) -> Path:
             "output_directory": str(beam_dir),
             "dose_mhd_path": str(beam_dir / "dose.mhd"),
         })
+    runtime_config = asdict(config)
+    runtime_config["rtplan_path"] = str(input_plan_path)
+    runtime_config["reference_rtdose_path"] = str(input_dose_path) if input_dose_path is not None else None
     runtime = {
         "format_version": 2,
-        "config": asdict(config),
+        "config": runtime_config,
         "plan": plan.to_dict(),
         "warnings": warnings,
         "machine_model": model,

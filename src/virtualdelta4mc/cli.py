@@ -13,6 +13,7 @@ import sys
 from virtualdelta4mc.finalize import finalize_job
 from virtualdelta4mc.job import prepare_job, validate_job
 from virtualdelta4mc.models import JobConfig
+from virtualdelta4mc.part10 import normalize_part10
 from virtualdelta4mc.rtplan import inspect_rtplan
 
 
@@ -21,6 +22,9 @@ def _parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
     inspect_p = sub.add_parser("inspect-plan", help="inspect an RTPLAN")
     inspect_p.add_argument("rtplan")
+    part10_p = sub.add_parser("part10", help="prepare Part 10 copies of RTPLAN and RTDOSE files when needed")
+    part10_p.add_argument("files", nargs="+", type=Path, help="RTPLAN and RTDOSE files")
+    part10_p.add_argument("-o", "--output-dir", required=True, type=Path, help="directory for converted copies")
     validate_p = sub.add_parser("validate", help="validate a JSON job configuration")
     validate_p.add_argument("config")
     prepare_p = sub.add_parser("prepare", help="prepare CT and one-beam OpenGATE jobs")
@@ -60,6 +64,18 @@ def _simulate(runtime_path: str | Path) -> None:
 
 def main(argv=None) -> int:
     args = _parser().parse_args(argv)
+    if args.command == "part10":
+        failed = False
+        for path in args.files:
+            try:
+                result = normalize_part10(path, args.output_dir)
+            except (OSError, ValueError) as exc:
+                print(f"Part 10 preparation failed for {path}\n{exc}", file=sys.stderr)
+                failed = True
+            else:
+                status = "Already Part 10" if result == path.resolve() else "Prepared Part 10 copy"
+                print(f"{status}  {result}")
+        return int(failed)
     if args.command == "inspect-plan":
         print(json.dumps(inspect_rtplan(args.rtplan).to_dict(), indent=2))
         return 0

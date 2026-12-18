@@ -7,6 +7,7 @@ import numpy as np
 
 from . import __version__
 from .models import GridGeometry
+from .part10 import read_rt_dicom
 
 
 def _pydicom():
@@ -18,10 +19,7 @@ def _pydicom():
 
 
 def load_rtdose(path: str | Path) -> tuple[np.ndarray, GridGeometry, object]:
-    pydicom = _pydicom()
-    ds = pydicom.dcmread(str(path))
-    if str(getattr(ds, "Modality", "")) != "RTDOSE":
-        raise ValueError(f"Expected RTDOSE, found {getattr(ds, 'Modality', 'unknown')}")
+    ds = read_rt_dicom(path, "RTDOSE")
     scaling = float(ds.DoseGridScaling)
     if not np.isfinite(scaling) or scaling <= 0:
         raise ValueError(f"Invalid RTDOSE DoseGridScaling: {scaling}")
